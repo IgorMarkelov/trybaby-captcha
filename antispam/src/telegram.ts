@@ -7,7 +7,7 @@ export function telegram(token: string): TelegramCall {
     let response: Response;
     const started = Date.now();
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 7000);
+    const timer = setTimeout(() => controller.abort(), method === 'answerChatJoinRequestQuery' ? 3500 : 7000);
     try {
       response = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
         method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(data),

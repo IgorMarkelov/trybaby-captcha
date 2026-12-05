@@ -1,7 +1,7 @@
 import type { Env, Invite, Member, MemberEvent, RequestEvent, Source, Update, Message } from './types.js';
 import { telegram, TelegramError, safeCode, type TelegramCall } from './telegram.js';
 import { command } from './reports.js';
-export const VERSION = '9.0.0';
+export const VERSION = '9.1.0';
 const MAX_AGE = 120;
 const now = () => Math.floor(Date.now()/1000);
 const validId = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v);
@@ -56,11 +56,50 @@ async function stillCurrent(env: Env, id: number, req: RequestEvent): Promise<bo
     .bind(req.from.id,req.date,req.date,id,req.date,req.date,id).first();
   return !newer;
 }
+// Guard queries identify a particular request, unlike approveChatJoinRequest.
+// Never use the ordinary approval endpoint as a fallback for a Guard query.
+async function guardRequest(env: Env, id: number, req: RequestEvent, tg: TelegramCall, source: Source) {
+  const queryId = req.query_id!;
+  const answer = async (result: 'approve' | 'queue') => {
+    const ok = await tg<boolean>('answerChatJoinRequestQuery', {
+      chat_join_request_query_id: queryId, result
+    });
+    if (ok !== true) throw new TelegramError('unexpected_result');
+  };
+  // Reserve the update before any side effect. Guard queries with the same user/date
+  // may be distinct, so migration 0002 excludes them from the ordinary dedup index.
+  try {
+    if (!await insert(env,id,'request',req.from.id,req.date,source,'processing',req.invite_link,true)) {
+      log(id,'request','duplicate',source); return;
+    }
+  } catch {
+    // Storage unavailable: fail closed, attempt to leave the decision to admins.
+    try { await answer('queue'); log(id,'request','guard_queue_storage_error',source); }
+    catch (error) { console.error(JSON.stringify({update_id:id,kind:'request',status:'guard_storage_and_answer_error',error_code:safeCode(error)})); }
+    return;
+  }
+  const age = now()-req.date;
+  const fresh = age >= -2 && age <= 5;
+  const isTrusted = trusted(req.invite_link,env,source);
+  const approve = fresh && isTrusted && env.APPROVAL_MODE === 'auto';
+  const outcome = approve ? 'approved' : !fresh ? 'manual_stale' : isTrusted && env.APPROVAL_MODE === 'observe' ? 'observe_trusted' : 'guard_queued';
+  try {
+    await answer(approve ? 'approve' : 'queue');
+  } catch (error) {
+    const code = safeCode(error);
+    // No blind retry; the query may already have been answered.
+    await finish(env,id,/^telegram_4\d\d$/.test(code)?'approval_rejected':'approval_uncertain',code);
+    return;
+  }
+  await finish(env,id,outcome);
+  log(id,'request',outcome,source);
+}
 async function joinRequest(env: Env, id: number, req: RequestEvent, tg: TelegramCall) {
   if (req.chat?.id !== Number(env.GROUP_ID) || !validId(req.from?.id) || !validDate(req.date)) return;
   const source = sourceOf(req.invite_link,env);
   let status = 'processing';
-  if (req.query_id) status = 'manual_guard';
+  if (typeof req.query_id === 'string' && req.query_id.length > 0) { await guardRequest(env,id,req,tg,source); return; }
+  if (req.query_id !== undefined) status = 'manual_guard';
   else if (!trusted(req.invite_link,env,source)) status = 'manual';
   else if (env.APPROVAL_MODE !== 'auto') status = 'observe_trusted';
   else if (now()-req.date > MAX_AGE || req.date > now()+30) status = 'manual_stale';

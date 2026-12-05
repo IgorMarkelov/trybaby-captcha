@@ -19,10 +19,10 @@ export function dayStart(ts: number, tz: string): number {
   }
   return Math.floor(guess/1000);
 }
-interface CountRow {kind:string;source:string;status:string;actor:string|null; n:number}
+interface CountRow {kind:string;source:string;status:string;actor:string|null; guard_present:number; n:number}
 export async function report(env: Env, start: number, end: number, title: string) {
-  const {results} = await env.DB.prepare(`SELECT kind,source,status,actor,COUNT(*) AS n FROM events
-    WHERE received_at>=? AND received_at<? AND kind IN ('request','join','leave') GROUP BY kind,source,status,actor`)
+  const {results} = await env.DB.prepare(`SELECT kind,source,status,actor,guard_present,COUNT(*) AS n FROM events
+    WHERE received_at>=? AND received_at<? AND kind IN ('request','join','leave') GROUP BY kind,source,status,actor,guard_present`)
     .bind(start,end).all<CountRow>();
   const sum = (predicate: (r: CountRow)=>boolean) => results.reduce((n,r)=>n+(predicate(r)?Number(r.n):0),0);
   const count = (kind:string,source?:string) => sum(r=>r.kind===kind && (!source || r.source===source));
@@ -33,10 +33,12 @@ export async function report(env: Env, start: number, end: number, title: string
     `• Главная: ${count('request','main')}`,`• Модалка: ${count('request','modal')}`,
     `• Другие ссылки: ${count('request','other')}`,`• Источник неизвестен: ${count('request','unknown')}`,
     `Бот подтвердил одобрение: ${status('approved')}`,
-    `Оставлены на ручную проверку: ${status('manual')+status('manual_guard')+status('manual_stale')+status('observe_trusted')}`,
+    `Оставлены на ручную проверку: ${status('manual')+status('manual_guard')+status('guard_queued')+status('manual_stale')+status('observe_trusted')}`,
     `Из них доверенные в режиме наблюдения: ${status('observe_trusted')}`,
-    `С Guard Bot: ${status('manual_guard')}`,`Устаревшие: ${status('manual_stale')}`,
-    `Одобрение отклонено API: ${status('approval_rejected')}`,`Результат не подтверждён: ${status('approval_uncertain')+status('processing')}`,'',
+    `С Guard Bot: ${sum(r=>r.kind==='request' && r.guard_present===1)}`,
+    `Guard: переданы администраторам: ${status('guard_queued')+sum(r=>r.kind==='request' && r.guard_present===1 && ['observe_trusted','manual_stale'].includes(r.status))}`,
+    `Guard: старые необработанные: ${status('manual_guard')}`,`Устаревшие: ${status('manual_stale')}`,
+    `Решение отклонено API: ${status('approval_rejected')}`,`Результат не подтверждён: ${status('approval_uncertain')+status('processing')}`,'',
     `Фактические вступления: ${count('join')}`,
     `• Главная: ${count('join','main')}`,`• Модалка: ${count('join','modal')}`,
     `• Другие ссылки: ${count('join','other')}`,`• Источник неизвестен: ${count('join','unknown')}`,
@@ -48,8 +50,8 @@ export async function report(env: Env, start: number, end: number, title: string
   ].join('\n');
 }
 interface WebhookInfo {url?:string;pending_update_count?:number;last_error_date?:number;allowed_updates?:string[]}
-interface BotInfo {id:number;username?:string}
-interface ChatInfo {id:number;username?:string;join_by_request?:boolean}
+interface BotInfo {id:number;username?:string;supports_join_request_queries?:boolean}
+interface ChatInfo {id:number;username?:string;join_by_request?:boolean;guard_bot?:{id:number;username?:string}}
 async function statusReport(env:Env,tg:TelegramCall) {
   const me = await tg<BotInfo>('getMe');
   const chat = await tg<ChatInfo>('getChat',{chat_id:Number(env.GROUP_ID)});
@@ -58,14 +60,16 @@ async function statusReport(env:Env,tg:TelegramCall) {
   const row = await env.DB.prepare(`SELECT MAX(received_at) AS last_event FROM events WHERE kind IN ('request','join','leave')`).first<{last_event:number|null}>();
   const errors = await env.DB.prepare(`SELECT COUNT(*) AS n FROM events WHERE status IN ('approval_rejected','approval_uncertain') AND received_at>=?`).bind(now()-86400).first<{n:number}>();
   const targetOK = me.id===Number(env.BOT_ID) && me.username?.toLowerCase()===env.BOT_USERNAME.toLowerCase() && chat.id===Number(env.GROUP_ID) && chat.username?.toLowerCase()===env.GROUP_USERNAME.toLowerCase();
-  return ['TryBaby AntiSpam v9.0.0',`Режим: ${env.APPROVAL_MODE}`,`Бот и чат: ${targetOK?'совпадают':'НЕ СОВПАДАЮТ'}`,
+  return ['TryBaby AntiSpam v9.1.0',`Режим: ${env.APPROVAL_MODE}`,`Бот и чат: ${targetOK?'совпадают':'НЕ СОВПАДАЮТ'}`,
     `Право приглашать: ${member.status==='creator'||(member.status==='administrator'&&member.can_invite_users===true)?'есть':'нет'}`,
     'Telegram API и D1: ответили',`Webhook: ${hook.url?'установлен':'не установлен'}`,
     `Ожидают доставки: ${hook.pending_update_count??'неизвестно'}`,
     `Последняя ошибка доставки: ${hook.last_error_date?fmt(hook.last_error_date,env):'не сообщена'}`,
     `Последнее событие группы: ${row?.last_event?fmt(row.last_event,env):'нет'}`,
     `Ошибки / неопределённые одобрения за 24 ч: ${errors?.n??0}`,
-    'Настройки Guard Bot и общей модерации проверяются вручную.'].join('\n');
+    `Guard Mode: ${me.supports_join_request_queries===true?'включён':'выключен'}`,
+    `Guard Bot: ${chat.guard_bot?.id===Number(env.BOT_ID)?'наш бот':chat.guard_bot?'другой бот':'не назначен'}`,
+    `Общая модерация: ${chat.join_by_request===true?'включена':'не подтверждена API'}`].join('\n');
 }
 async function linksReport(env:Env) {
   const lines=['Доверенные ссылки (точное совпадение URL + создатель — наш бот)', 'Адреса не показываются в отчёте.'];
@@ -78,7 +82,7 @@ async function linksReport(env:Env) {
   lines.push('','Это последние наблюдения, а не проверка текущих настроек ссылки в Telegram.');
   return lines.join('\n');
 }
-export const HELP = 'TryBaby AntiSpam v9\n\n/summary — сводка с предыдущего запроса\n/day — сегодня\n/week — последние 7 суток\n/stats — сегодня или /stats 7\n/status — состояние бота\n/links — статистика ссылок\n\nКоманды работают в личном чате с ботом. Капчи нет.';
+export const HELP = 'TryBaby AntiSpam v9.1\n\n/summary — сводка с предыдущего запроса\n/day — сегодня\n/week — последние 7 суток\n/stats — сегодня или /stats 7\n/status — состояние бота\n/links — статистика ссылок\n\nКоманды работают в личном чате с ботом. Капчи нет.';
 export async function command(env:Env,userId:number,text:string,tg:TelegramCall) {
   const [raw='',arg] = text.trim().split(/\s+/);
   const cmd=raw.split('@')[0]?.toLowerCase();
