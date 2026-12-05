@@ -11,7 +11,7 @@ export function telegram(token: string): TelegramCall {
     try {
       response = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
         method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(data),
-        signal: controller.signal, redirect: 'error'
+        signal: controller.signal, redirect: 'manual'
       });
     } catch (error) {
       const detail = error instanceof Error ? error.message : '';
@@ -30,6 +30,14 @@ export function telegram(token: string): TelegramCall {
       }));
       throw new TelegramError('network_or_timeout');
     } finally { clearTimeout(timer); }
+    if (response.status >= 300 && response.status < 400) {
+      console.error(JSON.stringify({
+        status: 'telegram_unexpected_redirect',
+        method,
+        http_status: response.status
+      }));
+      throw new TelegramError(`telegram_${response.status}`);
+    }
     let payload: {ok?: boolean; result?: T; error_code?: number; parameters?: {retry_after?: number}};
     try { payload = await response.json() as typeof payload; }
     catch { throw new TelegramError(`http_${response.status}_invalid_json`); }
