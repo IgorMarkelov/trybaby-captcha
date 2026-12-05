@@ -1,0 +1,25 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "antispam",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-05",
+  "workers_dev": true,
+  "preview_urls": false,
+  "observability": { "enabled": true },
+  "d1_databases": [{
+    "binding": "DB",
+    "database_name": "antispam-db",
+    "database_id": "7560ac27-49be-4db5-bb77-dcaec8a068f3",
+    "migrations_dir": "migrations"
+  }],
+  "vars": {
+    "GROUP_ID": "-1001651162468",
+    "GROUP_USERNAME": "trybaby_app",
+    "BOT_ID": "7469582094",
+    "BOT_USERNAME": "trybaby_antispam_bot",
+    "APPROVAL_MODE": "observe",
+    "REPORT_TZ": "Europe/Moscow",
+    "RETENTION_DAYS": "90"
+  },
+  "triggers": { "crons": ["*/15 * * * *"] }
+}

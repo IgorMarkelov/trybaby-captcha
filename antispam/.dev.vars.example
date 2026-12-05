@@ -1,0 +1,5 @@
+# Copy to .dev.vars for local tests only. Never commit actual values.
+BOT_TOKEN=
+WEBHOOK_SECRET=
+TRUSTED_MAIN_LINK=
+TRUSTED_MODAL_LINK=
