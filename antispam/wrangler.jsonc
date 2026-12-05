@@ -17,7 +17,7 @@
     "GROUP_USERNAME": "trybaby_app",
     "BOT_ID": "7469582094",
     "BOT_USERNAME": "trybaby_antispam_bot",
-    "APPROVAL_MODE": "observe",
+    "APPROVAL_MODE": "auto",
     "REPORT_TZ": "Europe/Moscow",
     "RETENTION_DAYS": "90"
   },
