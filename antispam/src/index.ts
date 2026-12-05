@@ -143,7 +143,22 @@ export async function handle(request: Request, env: Env, tg?: TelegramCall): Pro
   try { update = await request.json() as Update; if (!validId(update?.update_id) || update.update_id < 0) throw new Error(); }
   catch { return new Response('Invalid update',{status:400}); }
   try { await processUpdate(env,update,tg); return new Response('OK'); }
-  catch { console.error(JSON.stringify({update_id:update.update_id,status:'processing_error'})); return new Response('Retry',{status:503}); }
+  catch (error) {
+    const detail = error instanceof Error ? error.message : '';
+    const code = safeCode(error);
+    const error_code = /^(telegram_[0-9]{3}|http_[0-9]{3}_invalid_json|network_or_timeout|unexpected_result)$/.test(code)
+      ? code
+      : /D1_ERROR|D1_EXEC_ERROR|D1_TYPE_ERROR/i.test(detail) ? 'd1_error'
+      : /^(db_insert_failed|db_finish_failed)$/.test(detail) ? detail
+      : error instanceof TypeError ? 'type_error' : 'internal_error';
+    console.error(JSON.stringify({
+      update_id: update.update_id,
+      status: 'processing_error',
+      kind: update.message ? 'message' : update.chat_join_request ? 'request' : update.chat_member ? 'membership' : 'other',
+      error_code
+    }));
+    return new Response('Retry',{status:503});
+  }
 }
 export async function maintenance(env: Env) {
   const ts = now();
